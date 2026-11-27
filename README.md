@@ -1,0 +1,121 @@
+# My_code_13 · 大画幅 DA 米制深度：连续分块 + 全局坐标先验 + 整图融合
+
+输入一幅 3672×5496 的测量大图，输出同一坐标系的一幅米制深度图。
+
+与 My_code_12 的唯一结构性区别在**输入怎么切**：12 用 4×2「分相」把一帧拆成 8 张 1/8 稀疏、位置被随机抖动的子图；13 改成 **连续分块**（518×518），每块都是完整分辨率的局部图像，块与块之间不重叠、不交错。其余部分（DA V2 metric 头、米制 GT、分箱指标、每轮测试与实拍）保持一致。
+
+## 为什么改成连续分块
+
+设裁剪区为 H×W，相位网格为 a×b：
+
+| | My_code_12（交错分相） | My_code_13（连续分块） |
+|---|---|---|
+| 一块覆盖的图像内容 | 整幅 FOV，只取 1/8 像素 | 518×518 的连续局部 |
+| 1 个 part 像素对应原图 | a×b 个像素中的 1 个（默认 4×2） | 1 个像素 |
+| ViT patch（14 px）覆盖 | 原图 56×28 | 原图 14×14 |
+| DPT 1/4 输出的定位精度 | 原图 ~14×7 px | 原图 ~3.5×3.5 px |
+| 相邻 part 采样位置 | 每格随机置换，抖动 ±1 行、0–3 列 | 规则网格 |
+| 每帧前向次数 | 8 | 88（8×11，可调 chunk） |
+
+交错分相把 **DA 的有效空间分辨率降低了 8 倍**，还引入采样位置噪声，深度边界只能定位到十几个像素；连续分块保持原生分辨率，代价只是前向次数变多（可分批、可 checkpoint）。
+
+## 结构
+
+```
+frame (H, W)
+  └─ pad 到 tile 的整数倍 (reflect)
+      └─ split_tiles → (N, 518, 518)        连续、行优先
+          └─ 每块 + 全局坐标编码 (v,u) → DA V2 (shared weights)
+              └─ stitch_tiles → (H, W) 粗深度
+                  └─ TileFusion（1/4 尺度，轻量）→ (H, W) 最终深度
+                      └─ 整图 L1 + 边缘 + 可选多尺度损失
+```
+
+- **位置编码**：`coord_embed = Conv2d(2, embed_dim, 14, stride=14)`，输入是**整幅图**归一化到 [-1,1] 的 (v,u)。同一场景点在任意块里坐标一致；零初始化，不改变预训练行为。
+- **融合模块**：`TileFusion` 在 1/4 尺度上串联 3 层 3×3 卷积（16 通道），输入为粗深度、测量图、拼缝掩码，输出残差再加回全分辨率。末层零初始化，训练起点等于"不融合"。
+- **损失**：整图 L1（米）+ 0.1×一阶差分；可选 `depth_ms_weight` 开多尺度。
+
+## 文件
+
+| 文件 | 作用 |
+|---|---|
+| `settings.py` | 全部运行参数（数据、分块、DA、训练、输出） |
+| `data.py` | 读数、黑电平/白电平/增益、sRGB→线性、配对、resize/裁剪 |
+| `tiles.py` | pad / split / stitch / 全局坐标 / 拼缝掩码 / 网格预览 |
+| `fusion.py` | 轻量融合头 |
+| `model.py` | DA 包装、坐标编码、分块前向、权重加载 |
+| `metrics.py` | 损失、AMP、分箱统计 |
+| `outputs.py` | 单帧拼图、`metrics.json`、`depth_bins.csv/png`、训练曲线 |
+| `train.py` | 训练循环：每轮后跑测试集 + 实拍 |
+| `evaluate.py` | 测试集推理与指标 |
+| `reconstruct_real.py` | 实拍推理、checkpoint 加载 |
+| `da_vendor/` | 官方 Depth Anything V2（仅把头部改成 metric 的 `sigmoid×max_depth` 并支持坐标 token） |
+
+## 快速开始
+
+```bash
+pip install -r requirements.txt
+
+# 1) 把官方权重放到 weights/
+#    weights/depth_anything_v2_metric_hypersim_vits.pth
+
+# 2) 数据目录（成对，文件名主干一致）
+#    data/train/measurement/*.tif   data/train/depth/*.tif
+#    data/val/measurement/*.tif     data/val/depth/*.tif
+#    data/real/*.tif                （无真值）
+#    深度为米制单通道 TIFF；测量为单通道或 RGB
+
+# 3) 按需修改 settings.py，然后
+python train.py
+```
+
+每轮产物：
+
+```
+output/20260101_120000_000000/
+  config.json            本次运行的全部参数
+  weight_load.json       每个权重文件的匹配/缺失/形状不符统计
+  history.json           每轮 train_loss / test MAE / acc@3%
+  mae_m.png train_loss.png
+  checkpoints/epoch_001.pt ...
+  test/epoch001/
+    metrics.json         MAE、RMSE、abs_rel、δ1-3、acc@3%、分箱
+    depth_bins.csv       lower/upper/valid_pixels/pixel_fraction/within_3pct/accuracy
+    depth_bins.png
+    0000_xxx.png         测量 | 预测 | 真值 | 误差 四联图
+    0000_xxx_depth_m.tiff, 0000_xxx.npz（深度 + 真值 + 几何）
+  real/epoch001/         实拍重建（无真值，三联图）
+```
+
+## 显存与速度
+
+- 每帧 88 块，`tile_chunk` 控制一次前向几块；`checkpoint_tiles=True` 在反向时重算块激活，峰值只保留约一个块的激活。
+- 拼接后的整图张量：3672×5496 float32 ≈ 80 MB；融合在 1/4 尺度，激活约 3×20M 元素。
+- 参考：ViT-S 单块 518² 约 24 GFLOPs，88 块 ≈ 2.1 TFLOPs/帧（前向）。
+- 显存不足时依次调小 `tile_chunk`、`fusion_channels`，或把 `fusion_factor` 调大。
+
+## 与 My_code_12 的其它差异
+
+| | My_code_12 | My_code_13 |
+|---|---|---|
+| 采样 | `sampling.fixed_coords` 交错相位 | `tiles.split_tiles` 连续分块 |
+| 坐标 | 可选，默认关闭 | **默认开启**（全局归一化坐标） |
+| 融合 | `FrameRefiner`，默认关闭 | `TileFusion`，默认开启（零初始化） |
+| 损失 | L1 + 0.1 edge | L1 + 0.1 edge + 可选多尺度 |
+| 每轮实拍 | `real_each_epoch=False` | **默认 True** |
+| 可学习掩码 | 有（pair swap） | 无（连续分块不需要） |
+
+## 测试
+
+```bash
+python -m unittest discover -s tests
+```
+
+`tests/test_tiles.py` 校验 3672×5496 的 8×11 分块、无损回拼、坐标全局性；
+`tests/test_pipeline.py` 用 42×42 的小块和随机权重跑一遍前向、反向、坐标敏感性与统计。
+
+## 已知边界
+
+- 块边界仍可能有轻微台阶；`TileFusion` 的拼缝通道用于抑制，但没有显式重叠融合。
+- 深度方向仍是"单模型单帧"，不是多深度层；深度范围由 `depth_min/depth_max` 与 `metric_max_depth` 决定。
+- `expected_hw` 与测试/实拍的原生分辨率必须一致，否则训练与推理的物体尺度不同。
