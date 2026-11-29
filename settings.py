@@ -21,12 +21,20 @@ SETTINGS = dict(
     black_level=0., white_level=None, gain=1., input_encoding='linear',
     depth_scale=1., depth_min=.5, depth_max=5.,
     min_frame_depth_percent=50.,       # keep frames whose crop has >= this % in-range GT
+    # --------------------------------------------------------- model size
+    # These widths change the parameter count. They no longer match the official
+    # file tensor-by-tensor, so training keeps every tensor whose name *and*
+    # shape agree and re-initialises only the resized layers (see weight_load.json).
+    encoder='vits',                    # vits (24.8M) / vitb (97.5M) / vitl (335.3M)
+    dpt_features=64,                   # DPT fusion width; official vits=64, vitb=128, vitl=256
+    dpt_out_channels=[48, 96, 192, 384],   # four projection widths; official vits=[48,96,192,384]
+    da_input_scale=1.0,                # <1 runs DA on a smaller tile and upsamples depth back
     # ------------------------------------------------------------------- DA
     load_pretrained=True,              # False = random init (smoke tests only)
     da_model_type='metric',            # 'metric' or 'relative'
     da_weights='weights/depth_anything_v2_metric_hypersim_vits.pth',
     relative_da_weights='weights/depth_anything_v2_vits.pth', lr_calibration=1e-3,
-    encoder='vits', metric_max_depth=20.,
+    metric_max_depth=20.,
     checkpoint=None,                   # optional My_code_13 checkpoint (.pt)
     da_weight_priority=True,           # official DA wins over checkpoint DA tensors
     strict_weight_load=False, strict_inference_weights=True,

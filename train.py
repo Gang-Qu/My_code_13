@@ -47,6 +47,14 @@ def train(c):
     np.random.seed(c['seed'])
     device = torch.device(c['device'])
     net = DepthModel(c, load_pretrained=c.get('load_pretrained', True)).to(device)
+    size = net.describe_size(c.get('expected_hw'))
+    (run / 'model_size.json').write_text(json.dumps(size, indent=2), encoding='utf8')
+    print(f'model: {size["params_total"]/1e6:.1f}M params '
+          f'({", ".join(f"{k} {v}M" for k, v in size["params_millions"].items())})', flush=True)
+    if 'tiles' in size:
+        print(f'frame {c["expected_hw"]} -> {size["grid"][0]}x{size["grid"][1]} = {size["tiles"]} tiles '
+              f'of {size["tile_size"]} px, DA input {size["da_input_size"]} px, '
+              f'relative cost {size["relative_cost"]} (518 px tile = 1.0)', flush=True)
     report = net.weight_load or dict(details={}, sources={}, final_da_source='random init')
     (run / 'weight_load.json').write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding='utf8')
     for key, detail in report['details'].items():

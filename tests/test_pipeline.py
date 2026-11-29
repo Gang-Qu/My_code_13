@@ -77,6 +77,31 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(tuple(b.shape), (84, 84))
         self.assertFalse(torch.allclose(a[:, :84], b, atol=1e-6))
 
+    def test_partial_weight_loading_after_resizing_the_head(self):
+        from depth_anything_v2.dpt import DepthAnythingV2
+        from model import DepthModel, load_matching_tensors
+        official = DepthAnythingV2(encoder='vits', features=64, out_channels=[48, 96, 192, 384],
+                                   max_depth=20.)
+        state = official.state_dict()
+        c = dict(self.c, dpt_features=32, dpt_out_channels=[24, 48, 96, 192])
+        net = DepthModel(c, load_pretrained=False)
+        report = load_matching_tensors(net.da, state, False)
+        self.assertGreater(len(report['loaded']), 100)          # encoder still loads
+        self.assertTrue(report['shape_mismatch'])                # resized head is skipped
+        self.assertTrue(any(n.startswith('depth_head.') for n in report['shape_mismatch']))
+        self.assertTrue(any(n.startswith('pretrained.') for n in report['loaded']))
+
+    def test_da_input_scale_shrinks_the_forward(self):
+        c = dict(self.c, da_input_scale=0.5)
+        net = DepthModel(c, load_pretrained=False).eval()
+        self.assertEqual(net.da_size, 28)
+        self.assertLess(net.da_size, net.tile)
+        with torch.no_grad():
+            z = net(torch.from_numpy(self.y))
+        self.assertEqual(tuple(z.shape), self.y.shape)
+        self.assertTrue(torch.isfinite(z).all())
+        self.assertLess((net.da_size / net.tile) ** 2, 1.0)
+
     def test_stats_are_pooled(self):
         stats = EpochStats(dict(depth_min=.5, depth_max=5.))
         pred = torch.from_numpy(self.z + .1)[None]

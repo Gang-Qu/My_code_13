@@ -24,6 +24,31 @@ SPECS = {'vits': (64, [48, 96, 192, 384]),
          'vitl': (256, [256, 512, 1024, 1024])}
 
 
+def model_spec(c):
+    """Resolve the DPT width from settings, falling back to the official preset.
+
+    Changing these widths no longer matches the pretrained file exactly; the
+    loader keeps every compatible tensor and only re-initialises the layers
+    whose shape changed.
+    """
+    default_features, default_channels = SPECS[c['encoder']]
+    features = int(c.get('dpt_features') or default_features)
+    channels = list(c.get('dpt_out_channels') or default_channels)
+    if features < 1:
+        raise ValueError('dpt_features must be positive')
+    if len(channels) != 4 or any(int(v) < 1 for v in channels):
+        raise ValueError('dpt_out_channels must list four positive widths')
+    channels = [int(v) for v in channels]
+    return features, channels
+
+
+def da_input_size(tile, scale):
+    """Side length DA runs at: a multiple of 14, at most `tile`."""
+    if not 0 < scale <= 1:
+        raise ValueError('da_input_scale must be in (0, 1]')
+    return max(14, int(round(tile * scale / 14)) * 14)
+
+
 class InverseDepthCalibration(nn.Module):
     """Shared affine map from relative inverse depth to metres (relative mode)."""
 
@@ -98,7 +123,7 @@ def load_training_weights(net, c):
 class DepthModel(nn.Module):
     def __init__(self, c, load_pretrained=True):
         super().__init__()
-        features, channels = SPECS[c['encoder']]
+        features, channels = model_spec(c)
         mode = c.get('da_model_type', 'metric')
         if mode not in ('metric', 'relative'):
             raise ValueError("da_model_type must be 'metric' or 'relative'")
@@ -114,6 +139,8 @@ class DepthModel(nn.Module):
         configure_attention(self.da, c['attention_backend'])
         self.checkpoint_tiles = c.get('checkpoint_tiles', True)
         self.tile_chunk = int(c.get('tile_chunk', 1))
+        self.da_size = da_input_size(self.tile, float(c.get('da_input_scale', 1.0)))
+        self.dpt_features, self.dpt_out_channels = features, channels
         self.coord_embed = None
         if c.get('use_coordinate_prior', True):
             self.coord_embed = nn.Conv2d(2, self.da.pretrained.embed_dim, 14, stride=14, bias=False)
@@ -139,15 +166,42 @@ class DepthModel(nn.Module):
         return self._seam_cache[key]
 
     def _predict_chunk(self, tiles, coords):
+        if self.da_size != self.tile:
+            tiles = F.interpolate(tiles[:, None], size=(self.da_size, self.da_size),
+                                  mode='bilinear', align_corners=False)[:, 0]
+            coords = F.interpolate(coords, size=(self.da_size, self.da_size),
+                                   mode='bilinear', align_corners=False)
         x = model_input(tiles)
         tokens = None
         if self.coord_embed is not None:
             tokens = self.coord_embed(coords).flatten(2).transpose(1, 2)
         depth = self.da(x, coord_tokens=tokens).float()
+        if self.da_size != self.tile:
+            depth = F.interpolate(depth[:, None], size=(self.tile, self.tile),
+                                  mode='bilinear', align_corners=False)[:, 0]
         return self.calibration(depth) if self.calibration is not None else depth
 
     def tile_grid(self, hw):
         return grid_shape(hw, self.tile)
+
+    def describe_size(self, hw=None):
+        """Parameter counts and a relative cost estimate for the current settings."""
+        parts = {}
+        for name, module in (('da_encoder', self.da.pretrained), ('da_decoder', self.da.depth_head),
+                             ('coordinate_prior', self.coord_embed), ('fusion', self.fusion),
+                             ('calibration', self.calibration)):
+            if module is not None:
+                parts[name] = sum(p.numel() for p in module.parameters())
+        info = dict(encoder=self.da.encoder, dpt_features=self.dpt_features,
+                    dpt_out_channels=list(self.dpt_out_channels), tile_size=self.tile,
+                    da_input_size=self.da_size, fusion_factor=getattr(self.fusion, 'factor', None),
+                    params_total=sum(parts.values()),
+                    params_millions={k: round(v / 1e6, 2) for k, v in parts.items()})
+        if hw is not None:
+            ny, nx = grid_shape(tuple(hw), self.tile)
+            info.update(grid=[ny, nx], tiles=ny * nx,
+                        relative_cost=round(ny * nx * (self.da_size / 518) ** 2, 2))
+        return info
 
     def forward(self, frame, return_tiles=False):
         """frame: (H, W) float tensor. Returns (H, W) metric depth."""
