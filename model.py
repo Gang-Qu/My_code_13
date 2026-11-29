@@ -152,11 +152,6 @@ class DepthModel(nn.Module):
         self._coord_cache = {}
         self.da.requires_grad_(not c['freeze_da'])
         self.da.pretrained.requires_grad_(not (c['freeze_encoder'] or c['freeze_da']))
-        if c.get('compile_da', False):
-            try:
-                self.da = torch.compile(self.da)
-            except Exception as exc:                     # pragma: no cover - depends on torch build
-                print(f'torch.compile unavailable ({type(exc).__name__}: {exc}); running eagerly', flush=True)
         self.weight_load = load_training_weights(self, c) if load_pretrained else None
 
     # ------------------------------------------------------------------ tiles

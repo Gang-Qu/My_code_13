@@ -42,7 +42,6 @@ SETTINGS = dict(
     # ------------------------------------------------------------- training
     device='cuda', epochs=20, seed=41,
     cudnn_benchmark=True,              # fixed tile shapes: let cuDNN autotune once
-    compile_da=False,                  # torch.compile the DA stack (PyTorch>=2.0, slower first step)
     profile_stages=False,              # print data / forward / backward / optim timings
     lr_encoder=1e-6, lr_decoder=5e-6, lr_extra=1e-5,
     amp=True, amp_dtype='float16',

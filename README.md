@@ -103,7 +103,6 @@ output/20260101_120000_000000/
 | `checkpoint_tiles` | `True` | 反向重算块激活，省显存但慢约 30% |
 | `train_save_every` | `200` | 每 N 个训练步存一张当前帧的重建四联图（只写 PNG，0 = 关闭） |
 | `cudnn_benchmark` | `True` | 固定块尺寸下让 cuDNN 自动调优 |
-| `compile_da` | `False` | `torch.compile` 包装 DA（首次 step 会慢，之后通常快 20–40%） |
 | `profile_stages` | `False` | 每个日志行附带 data / fwd / bwd / opt 的分项耗时 |
 
 ### 实测（CPU，单块 518²，ViT-S，3 次平均）
@@ -166,6 +165,17 @@ python -m unittest discover -s tests
 
 `tests/test_tiles.py` 校验 3672×5496 的 8×11 分块、无损回拼、坐标全局性；
 `tests/test_pipeline.py` 用 42×42 的小块和随机权重跑一遍前向、反向、坐标敏感性与统计。
+
+## 运行环境约束
+
+代码不依赖 Triton：没有 `torch.compile` / Inductor 路径，也不调用任何自定义 kernel。
+如果环境里没有 Triton，`pip install torch` 的 CUDA 轮子仍可正常运行；只有在你主动使用
+`torch.compile` 时才需要它，而本仓库不使用。
+
+`attention_backend` 支持两种实现：
+
+- `sdpa`（默认）：走 `torch.nn.functional.scaled_dot_product_attention`，不需要 Triton；
+- `original`：纯 `einsum`/`softmax` 实现，任何环境都能跑，用于排查数值差异。
 
 ## 已知边界
 
