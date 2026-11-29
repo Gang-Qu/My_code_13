@@ -17,7 +17,7 @@ from data import keep_training_frame, paired_files, read_pair, train_depth_thres
 from evaluate import evaluate
 from metrics import loss_terms, make_amp
 from model import DepthModel
-from outputs import plot_curve
+from outputs import plot_curve, save_preview
 from reconstruct_real import run_real
 from settings import SETTINGS
 from tiles import grid_shape
@@ -85,6 +85,12 @@ def train(c):
                 pred = net(frame)[None]
             terms = loss_terms(pred.float(), gt_t, valid_t, c)
             loss = terms['loss']
+            every = int(c.get('train_save_every', 0) or 0)
+            if every and step % every == 0:
+                shot = run / 'train_preview' / f'epoch{epoch:03d}_step{step:06d}'
+                path = save_preview(shot, f'{idx:04d}_{Path(image).stem}',
+                                    y, pred.detach().float().cpu().numpy()[0], c, gt)
+                print(f'\n  step {step}: train preview -> {path}', flush=True)
             if scaler.is_enabled():
                 scaler.scale(loss).backward()
                 scaler.unscale_(opt)

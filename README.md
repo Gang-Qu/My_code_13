@@ -77,6 +77,8 @@ output/20260101_120000_000000/
   weight_load.json       每个权重文件的匹配/缺失/形状不符统计
   history.json           每轮 train_loss / test MAE / acc@3%
   mae_m.png train_loss.png
+  train_preview/epoch001_step000200/0000_xxx.png
+                         训练过程中每 train_save_every 步存一张当前帧的四联图
   checkpoints/epoch_001.pt ...
   test/epoch001/
     metrics.json         MAE、RMSE、abs_rel、δ1-3、acc@3%、分箱
@@ -99,6 +101,7 @@ output/20260101_120000_000000/
 | `da_input_scale` | `1.0` | <1 时把每块缩小后再送 DA，深度再插值回原尺寸 |
 | `fusion_channels` / `fusion_factor` | `16` / `4` | 融合头的宽度与工作尺度 |
 | `checkpoint_tiles` | `True` | 反向重算块激活，省显存但慢约 30% |
+| `train_save_every` | `200` | 每 N 个训练步存一张当前帧的重建四联图（只写 PNG，0 = 关闭） |
 
 ### 实测（CPU，单块 518²，ViT-S，3 次平均）
 

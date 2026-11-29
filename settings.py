@@ -45,6 +45,7 @@ SETTINGS = dict(
     amp=True, amp_dtype='float16',
     depth_l1_weight=1., depth_edge_weight=.1, depth_ms_weight=0.,
     # -------------------------------------------------------------- outputs
+    train_save_every=200,              # save one training-frame reconstruction every N steps (0 = off)
     test_export_every=1,               # full-resolution test exports every N epochs
     real_each_epoch=True,              # run data/real after every epoch
     train_log_every=20,

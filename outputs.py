@@ -72,6 +72,15 @@ def save_result(folder, name, y, z, c, gt=None, geometry=None):
     preview(folder / f'{name}.png', y, z, c, gt, error)
 
 
+def save_preview(folder, name, y, z, c, gt=None):
+    """PNG only: used for the in-training snapshots, where arrays would be too heavy."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    error = None if gt is None else np.abs(z - gt)
+    preview(folder / f'{name}.png', y, z, c, gt, error)
+    return folder / f'{name}.png'
+
+
 def plot_test_bins(folder, result):
     plt = _plt()
     bins = result['depth_bins']
