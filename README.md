@@ -77,8 +77,8 @@ output/20260101_120000_000000/
   weight_load.json       每个权重文件的匹配/缺失/形状不符统计
   history.json           每轮 train_loss / test MAE / acc@3%
   mae_m.png train_loss.png
-  train_preview/epoch001_step000200/0000_xxx.png
-                         训练过程中每 train_save_every 步存一张当前帧的四联图
+  train_preview/epoch001_step000200_0000_xxx.png
+                         训练每 train_save_every 步存档一张当前帧的四联图（同一目录，文件名带轮次与步数）
   checkpoints/epoch_001.pt ...
   test/epoch001/
     metrics.json         MAE、RMSE、abs_rel、δ1-3、acc@3%、分箱
@@ -102,6 +102,9 @@ output/20260101_120000_000000/
 | `fusion_channels` / `fusion_factor` | `16` / `4` | 融合头的宽度与工作尺度 |
 | `checkpoint_tiles` | `True` | 反向重算块激活，省显存但慢约 30% |
 | `train_save_every` | `200` | 每 N 个训练步存一张当前帧的重建四联图（只写 PNG，0 = 关闭） |
+| `cudnn_benchmark` | `True` | 固定块尺寸下让 cuDNN 自动调优 |
+| `compile_da` | `False` | `torch.compile` 包装 DA（首次 step 会慢，之后通常快 20–40%） |
+| `profile_stages` | `False` | 每个日志行附带 data / fwd / bwd / opt 的分项耗时 |
 
 ### 实测（CPU，单块 518²，ViT-S，3 次平均）
 
@@ -113,6 +116,17 @@ output/20260101_120000_000000/
 | 两者同时 | 22.96 M | 252 | 51 ms | **0.14×** |
 
 一帧 88 块：默认约 31 s/帧，`da_input_scale=0.5` 约 5 s/帧（CPU 实测，GPU 上比例相同）。
+
+整帧各阶段实测（CPU，3672×5496，88 块，`tile_chunk=4`）：
+
+| 阶段 | scale 1.0 | scale 0.5 |
+|---|---:|---:|
+| pad + split + 坐标 | < 0.1 s | < 0.1 s |
+| **88 块前向** | **37.9 s** | **6.5 s** |
+| stitch | 0.03 s | 0.02 s |
+| fusion（1/4） | 0.24 s | 0.33 s |
+
+也就是说缩小输入确实让块前向快了约 5.8 倍；如果实测总时长没有相应下降，瓶颈在别处（最常见是每轮评估/导出、数据读取，或 `checkpoint_tiles` 的反向重算）。用 `profile_stages=True` 和每轮结束的 train/eval/real 分项时间定位。
 
 **结论：`da_input_scale` 是唯一能带来量级变化旋钮**，因为它直接减少 ViT 的 token 数（518→252 是 3.8× 更少 token，约 6× 更快）；DPT 宽度只影响解码器，约 10%。代价是深度细节受限于 DA 看到的实际分辨率，推荐从 `0.7` 试起。
 

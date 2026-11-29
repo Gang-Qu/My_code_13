@@ -13,7 +13,7 @@ SETTINGS = dict(
     center_crop_hw=None,               # H,W after resizing; None keeps the full frame
     # --------------------------------------------------------------- tiling
     tile_size=518,                     # 37x14; must stay a multiple of 14
-    tile_chunk=2,                      # tiles per DA forward (memory knob)
+    tile_chunk=4,                      # tiles per DA forward (raise it: fewer, larger launches)
     checkpoint_tiles=True,             # recompute tile activations in backward
     use_coordinate_prior=True,         # add the frame-level (v,u) encoding to every tile
     use_fusion=True, fusion_channels=16, fusion_factor=4, fusion_use_seam=True,
@@ -41,11 +41,14 @@ SETTINGS = dict(
     freeze_encoder=False, freeze_da=False, attention_backend='sdpa',
     # ------------------------------------------------------------- training
     device='cuda', epochs=20, seed=41,
+    cudnn_benchmark=True,              # fixed tile shapes: let cuDNN autotune once
+    compile_da=False,                  # torch.compile the DA stack (PyTorch>=2.0, slower first step)
+    profile_stages=False,              # print data / forward / backward / optim timings
     lr_encoder=1e-6, lr_decoder=5e-6, lr_extra=1e-5,
     amp=True, amp_dtype='float16',
     depth_l1_weight=1., depth_edge_weight=.1, depth_ms_weight=0.,
     # -------------------------------------------------------------- outputs
-    train_save_every=200,              # save one training-frame reconstruction every N steps (0 = off)
+    train_save_every=200,              # one training-frame PNG into train_preview/ every N steps (0 = off)
     test_export_every=1,               # full-resolution test exports every N epochs
     real_each_epoch=True,              # run data/real after every epoch
     train_log_every=20,

@@ -149,14 +149,24 @@ class DepthModel(nn.Module):
                                   c.get('fusion_use_seam', True))
                        if c.get('use_fusion', True) else None)
         self._seam_cache = {}
+        self._coord_cache = {}
         self.da.requires_grad_(not c['freeze_da'])
         self.da.pretrained.requires_grad_(not (c['freeze_encoder'] or c['freeze_da']))
+        if c.get('compile_da', False):
+            try:
+                self.da = torch.compile(self.da)
+            except Exception as exc:                     # pragma: no cover - depends on torch build
+                print(f'torch.compile unavailable ({type(exc).__name__}: {exc}); running eagerly', flush=True)
         self.weight_load = load_training_weights(self, c) if load_pretrained else None
 
     # ------------------------------------------------------------------ tiles
     def _coords(self, hw, device):
-        ny, nx = grid_shape(hw, self.tile)
-        return coord_map(hw, self.tile, ny, nx, device=device)
+        """Coordinate maps depend only on the frame shape, so build them once."""
+        key = (tuple(hw), str(device))
+        if key not in self._coord_cache:
+            ny, nx = grid_shape(hw, self.tile)
+            self._coord_cache[key] = coord_map(hw, self.tile, ny, nx, device=device)
+        return self._coord_cache[key]
 
     def _seam(self, hw, device, dtype):
         key = (tuple(hw), str(device), dtype)
