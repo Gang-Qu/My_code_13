@@ -13,10 +13,11 @@ SETTINGS = dict(
     center_crop_hw=None,               # H,W after resizing; None keeps the full frame
     # --------------------------------------------------------------- tiling
     tile_size=518,                     # 37x14; must stay a multiple of 14
+    tile_overlap=28,                   # shared band per side; stride = tile_size - 2*overlap
     tile_chunk=4,                      # tiles per DA forward (raise it: fewer, larger launches)
     checkpoint_tiles=True,             # recompute tile activations in backward
     use_coordinate_prior=True,         # add the frame-level (v,u) encoding to every tile
-    use_fusion=True, fusion_channels=16, fusion_factor=4, fusion_use_seam=True,
+    use_fusion=True, fusion_channels=16, fusion_factor=4, fusion_use_seam=True,  # seam channel = overlap map
     # ------------------------------------------------------------ radiometry
     black_level=0., white_level=None, gain=1., input_encoding='linear',
     depth_scale=1., depth_min=.5, depth_max=5.,

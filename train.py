@@ -21,7 +21,7 @@ from model import DepthModel
 from outputs import plot_curve, save_preview
 from reconstruct_real import run_real
 from settings import SETTINGS
-from tiles import grid_shape
+from tiles import grid_starts, stride_for
 
 
 def training_pairs(c):
@@ -37,8 +37,11 @@ def hms(seconds):
 
 
 def describe_frame(y, c):
-    ny, nx = grid_shape(y.shape, c['tile_size'])
-    return f'{y.shape[0]}x{y.shape[1]} -> {ny}x{nx} tiles of {c["tile_size"]}'
+    stride = stride_for(c['tile_size'], c.get('tile_overlap', 0) or 0)
+    ys, _ = grid_starts(y.shape[0], c['tile_size'], stride)
+    xs, _ = grid_starts(y.shape[1], c['tile_size'], stride)
+    return (f'{y.shape[0]}x{y.shape[1]} -> {len(ys)}x{len(xs)} tiles of {c["tile_size"]} '
+            f'(overlap {c.get("tile_overlap", 0)}, stride {stride})')
 
 
 def train(c):

@@ -6,10 +6,10 @@ import torch
 
 from metrics import EpochStats, loss_terms
 from model import DepthModel
-from tiles import grid_shape
+from tiles import grid_starts, stride_for
 
 BASE = dict(
-    tile_size=42, tile_chunk=2, checkpoint_tiles=False,
+    tile_size=42, tile_overlap=0, tile_chunk=2, checkpoint_tiles=False,
     use_coordinate_prior=True, use_fusion=True, fusion_channels=8, fusion_factor=2,
     fusion_use_seam=True, encoder='vits', da_model_type='metric', metric_max_depth=20.,
     depth_min=.5, depth_max=5., attention_backend='original',
@@ -36,7 +36,18 @@ class PipelineTest(unittest.TestCase):
         self.y, self.z, self.valid = frame()
 
     def test_tile_count_matches_grid(self):
-        self.assertEqual(grid_shape(self.y.shape, self.c['tile_size']), (2, 3))
+        ys, _ = grid_starts(self.y.shape[0], self.c['tile_size'], stride_for(42, 0))
+        xs, _ = grid_starts(self.y.shape[1], self.c['tile_size'], stride_for(42, 0))
+        self.assertEqual((len(ys), len(xs)), (2, 3))
+
+    def test_overlapping_tiles_still_return_one_depth_per_pixel(self):
+        c = dict(self.c, tile_overlap=7)
+        net = DepthModel(c, load_pretrained=False).eval()
+        self.assertEqual(net.stride, 28)
+        with torch.no_grad():
+            z = net(torch.from_numpy(self.y))
+        self.assertEqual(tuple(z.shape), self.y.shape)
+        self.assertTrue(torch.isfinite(z).all())
 
     def test_forward_returns_one_depth_per_pixel(self):
         self.net.eval()

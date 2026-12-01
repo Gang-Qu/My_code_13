@@ -17,7 +17,8 @@ sys.path.insert(0, str(Path(__file__).parent / 'da_vendor'))
 from depth_anything_v2.dpt import DepthAnythingV2
 from data import model_input
 from fusion import TileFusion
-from tiles import coord_map, grid_shape, pad_to_tiles, seam_map, split_tiles, stitch_tiles
+from tiles import (blend_weights, coord_map, coverage, grid_starts, pad_frame, split_tiles,
+                   stitch_tiles, stride_for)
 
 SPECS = {'vits': (64, [48, 96, 192, 384]),
          'vitb': (128, [96, 192, 384, 768]),
@@ -133,6 +134,8 @@ class DepthModel(nn.Module):
         self.tile = int(c['tile_size'])
         if self.tile % 14:
             raise ValueError('tile_size must be a multiple of 14 (DINOv2 patch size)')
+        self.overlap = int(c.get('tile_overlap', 0) or 0)
+        self.stride = stride_for(self.tile, self.overlap)
         self.da = DepthAnythingV2(encoder=c['encoder'], features=features,
                                   out_channels=channels, max_depth=maximum)
         self.calibration = InverseDepthCalibration() if mode == 'relative' else None
@@ -148,27 +151,25 @@ class DepthModel(nn.Module):
         self.fusion = (TileFusion(c.get('fusion_channels', 16), c.get('fusion_factor', 4),
                                   c.get('fusion_use_seam', True))
                        if c.get('use_fusion', True) else None)
-        self._seam_cache = {}
-        self._coord_cache = {}
+        self._grid_cache = {}
         self.da.requires_grad_(not c['freeze_da'])
         self.da.pretrained.requires_grad_(not (c['freeze_encoder'] or c['freeze_da']))
         self.weight_load = load_training_weights(self, c) if load_pretrained else None
 
     # ------------------------------------------------------------------ tiles
-    def _coords(self, hw, device):
-        """Coordinate maps depend only on the frame shape, so build them once."""
+    def _grid(self, hw, device, dtype):
+        """Coordinates, blend weights and coverage depend only on the frame shape."""
         key = (tuple(hw), str(device))
-        if key not in self._coord_cache:
-            ny, nx = grid_shape(hw, self.tile)
-            self._coord_cache[key] = coord_map(hw, self.tile, ny, nx, device=device)
-        return self._coord_cache[key]
-
-    def _seam(self, hw, device, dtype):
-        key = (tuple(hw), str(device), dtype)
-        if key not in self._seam_cache:
-            ny, nx = grid_shape(hw, self.tile)
-            self._seam_cache[key] = seam_map(hw, self.tile, ny, nx, dtype=dtype, device=device)
-        return self._seam_cache[key]
+        if key not in self._grid_cache:
+            ys, _ = grid_starts(hw[0], self.tile, self.stride)
+            xs, _ = grid_starts(hw[1], self.tile, self.stride)
+            self._grid_cache[key] = dict(
+                coords=coord_map(hw, self.tile, self.stride, device=device),
+                weights=blend_weights(self.tile, self.stride, ys, xs, device=device),
+                coverage=coverage(hw, self.tile, self.stride, device=device),
+                grid=(len(ys), len(xs)))
+        grid = self._grid_cache[key]
+        return grid['coords'], grid['weights'], grid['coverage'].to(dtype), grid['grid']
 
     def _predict_chunk(self, tiles, coords):
         if self.da_size != self.tile:
@@ -187,7 +188,7 @@ class DepthModel(nn.Module):
         return self.calibration(depth) if self.calibration is not None else depth
 
     def tile_grid(self, hw):
-        return grid_shape(hw, self.tile)
+        return grid_starts(hw[0], self.tile, self.stride), grid_starts(hw[1], self.tile, self.stride)
 
     def describe_size(self, hw=None):
         """Parameter counts and a relative cost estimate for the current settings."""
@@ -203,8 +204,11 @@ class DepthModel(nn.Module):
                     params_total=sum(parts.values()),
                     params_millions={k: round(v / 1e6, 2) for k, v in parts.items()})
         if hw is not None:
-            ny, nx = grid_shape(tuple(hw), self.tile)
-            info.update(grid=[ny, nx], tiles=ny * nx,
+            ys, _ = grid_starts(hw[0], self.tile, self.stride)
+            xs, _ = grid_starts(hw[1], self.tile, self.stride)
+            ny, nx = len(ys), len(xs)
+            info.update(grid=[ny, nx], tiles=ny * nx, tile_overlap=self.overlap,
+                        tile_stride=self.stride,
                         relative_cost=round(ny * nx * (self.da_size / 518) ** 2, 2))
         return info
 
@@ -213,9 +217,9 @@ class DepthModel(nn.Module):
         if frame.ndim != 2:
             raise ValueError(f'expected a (H, W) frame, got {tuple(frame.shape)}')
         hw = tuple(frame.shape)
-        padded, _ = pad_to_tiles(frame, self.tile)
-        tiles = split_tiles(padded, self.tile)
-        coords = self._coords(hw, frame.device)
+        padded, _ = pad_frame(frame, self.tile, self.stride)
+        tiles = split_tiles(padded, self.tile, self.stride)
+        coords, weights, coverage_map, _ = self._grid(hw, frame.device, frame.dtype)
         preds = []
         for y, p in zip(tiles.split(self.tile_chunk), coords.split(self.tile_chunk)):
             if (self.checkpoint_tiles and self.training and torch.is_grad_enabled()):
@@ -223,10 +227,10 @@ class DepthModel(nn.Module):
             else:
                 out = self._predict_chunk(y, p)
             preds.append(out)
-        coarse = stitch_tiles(torch.cat(preds), hw, self.tile)
+        coarse = stitch_tiles(torch.cat(preds), hw, self.tile, self.stride, weights)
         if self.fusion is not None:
-            seam = self._seam(hw, frame.device, coarse.dtype) if self.fusion.use_seam else None
-            coarse = self.fusion(coarse, frame.float(), seam)
+            hint = coverage_map if self.fusion.use_seam else None
+            coarse = self.fusion(coarse, frame.float(), hint)
         return (coarse, dict(tiles=tiles.shape[0], chunk=self.tile_chunk)) if return_tiles else coarse
 
     def trainable_groups(self, c):
